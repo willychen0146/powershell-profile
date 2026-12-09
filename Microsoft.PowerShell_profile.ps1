@@ -1,20 +1,19 @@
 ### NoMercySusie's PowerShell Profile
-### Version 1.0
+### Version 2.0
+# This file is managed by the repository: Update-Profile and setup.ps1 overwrite it.
+# Put personal settings in $PROFILE.CurrentUserAllHosts (profile.ps1, open it with Edit-Profile or ep);
+# it loads before this file and is never touched by updates.
 
-# opt-out of telemetry before doing anything, only if PowerShell is run as admin (For security reasons, we don't want to participate in telemetry if we're running as SYSTEM)
-if ([bool]([System.Security.Principal.WindowsIdentity]::GetCurrent()).IsSystem) {
+# Opt out of telemetry when running as SYSTEM. The variable only affects PowerShell processes started after it is set.
+if ([System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem -and $env:POWERSHELL_TELEMETRY_OPTOUT -ne 'true') {
     [System.Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', 'true', [System.EnvironmentVariableTarget]::Machine)
 }
 
-# Initial GitHub.com connectivity check with 1 second timeout
-$canConnectToGitHub = Test-Connection github.com -Count 1 -Quiet -TimeoutSeconds 1
-
 # Import Modules and External Profiles
-# Ensure Terminal-Icons module is installed before importing
-if (-not (Get-Module -ListAvailable -Name Terminal-Icons)) {
-    Install-Module -Name Terminal-Icons -Scope CurrentUser -Force -SkipPublisherCheck
+# Terminal-Icons (installed by setup.ps1) is imported once the prompt is idle to keep startup fast.
+$null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action {
+    Import-Module -Name Terminal-Icons -Global -ErrorAction SilentlyContinue
 }
-Import-Module -Name Terminal-Icons
 
 # Import Chocolatey profile if it exists
 $ChocolateyProfile = "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
@@ -24,65 +23,60 @@ if (Test-Path($ChocolateyProfile)) {
 
 # Check for Profile Updates
 function Update-Profile {
-    if (-not $global:canConnectToGitHub) {
-        Write-Host "Skipping profile update check due to GitHub.com not responding within 1 second." -ForegroundColor Yellow
-        return
-    }
-
-    # Get the current profile hash from the GitHub repository
+    $url = "https://raw.githubusercontent.com/willychen0146/powershell-profile/main/Microsoft.PowerShell_profile.ps1"
+    $tempProfile = Join-Path $env:TEMP "Microsoft.PowerShell_profile.ps1"
     try {
-        $url = "https://raw.githubusercontent.com/willychen0146/powershell-profile/main/Microsoft.PowerShell_profile.ps1"
-        $oldhash = Get-FileHash $PROFILE
-        Invoke-RestMethod $url -OutFile "$env:temp/Microsoft.PowerShell_profile.ps1"
-        $newhash = Get-FileHash "$env:temp/Microsoft.PowerShell_profile.ps1"
-        if ($newhash.Hash -ne $oldhash.Hash) {
-            Copy-Item -Path "$env:temp/Microsoft.PowerShell_profile.ps1" -Destination $PROFILE -Force
-            Write-Host "Profile has been updated. Please restart your shell to reflect changes" -ForegroundColor Magenta
+        Invoke-RestMethod $url -OutFile $tempProfile -TimeoutSec 5
+        # Reject downloads that are not this profile (e.g. captive-portal HTML or a broken push).
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseFile($tempProfile, [ref]$null, [ref]$parseErrors)
+        if ($parseErrors -or -not (Select-String -Path $tempProfile -SimpleMatch 'function Update-Profile' -Quiet)) {
+            throw "Downloaded profile is not valid."
         }
-    } catch {
-        Write-Error "Unable to check for `$profile updates"
-    } finally {
-        Remove-Item "$env:temp/Microsoft.PowerShell_profile.ps1" -ErrorAction SilentlyContinue
+        if ((Get-FileHash $tempProfile).Hash -ne (Get-FileHash $PROFILE).Hash) {
+            $backup = "$PROFILE.$(Get-Date -Format 'yyyyMMddHHmmss').bak"
+            Copy-Item -Path $PROFILE -Destination $backup
+            Copy-Item -Path $tempProfile -Destination $PROFILE -Force
+            Write-Host "Profile has been updated (previous version saved to $backup). Please restart your shell to reflect changes" -ForegroundColor Magenta
+        }
+    }
+    catch {
+        Write-Warning "Unable to check for `$profile updates. Error: $_"
+    }
+    finally {
+        Remove-Item $tempProfile -ErrorAction SilentlyContinue
     }
 }
 Update-Profile
 
 # Check for PowerShell Updates from the GitHub repository
 function Update-PowerShell {
-    if (-not $global:canConnectToGitHub) {
-        Write-Host "Skipping PowerShell update check due to GitHub.com not responding within 1 second." -ForegroundColor Yellow
-        return
-    }
-
     try {
         Write-Host "Checking for PowerShell updates..." -ForegroundColor Cyan
-        $updateNeeded = $false
-        $currentVersion = $PSVersionTable.PSVersion.ToString()
         $gitHubApiUrl = "https://api.github.com/repos/PowerShell/PowerShell/releases/latest"
-        $latestReleaseInfo = Invoke-RestMethod -Uri $gitHubApiUrl
-        $latestVersion = $latestReleaseInfo.tag_name.Trim('v')
-        if ($currentVersion -lt $latestVersion) {
-            $updateNeeded = $true
-        }
-
-        if ($updateNeeded) {
+        $latestVersion = (Invoke-RestMethod -Uri $gitHubApiUrl -TimeoutSec 5).tag_name.TrimStart('v')
+        if ([semver]$PSVersionTable.PSVersion -lt [semver]$latestVersion) {
             Write-Host "Updating PowerShell..." -ForegroundColor Yellow
-            winget upgrade "Microsoft.PowerShell" --accept-source-agreements --accept-package-agreements
-            Write-Host "PowerShell has been updated. Please restart your shell to reflect changes" -ForegroundColor Magenta
-        } else {
+            winget upgrade --id Microsoft.PowerShell -e --accept-source-agreements --accept-package-agreements
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "PowerShell has been updated. Please restart your shell to reflect changes" -ForegroundColor Magenta
+            }
+            else {
+                Write-Warning "winget upgrade failed with exit code $LASTEXITCODE."
+            }
+        }
+        else {
             Write-Host "Your PowerShell is up to date." -ForegroundColor Green
         }
-    } catch {
-        Write-Error "Failed to update PowerShell. Error: $_"
+    }
+    catch {
+        Write-Warning "Failed to update PowerShell. Error: $_"
     }
 }
 Update-PowerShell
 
-# Admin Check and Prompt Customization (Admin Suffix)
+# Admin Check and Window Title (Admin Suffix)
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-function prompt {
-    if ($isAdmin) { "[" + (Get-Location) + "] # " } else { "[" + (Get-Location) + "] $ " }
-}
 $adminSuffix = if ($isAdmin) { " [ADMIN]" } else { "" }
 $Host.UI.RawUI.WindowTitle = "PowerShell {0}$adminSuffix" -f $PSVersionTable.PSVersion.ToString()
 
@@ -95,21 +89,24 @@ function Test-CommandExists {
 
 # Editor Configuration (Vim, Neovim, Visual Studio Code, Notepad++, Sublime Text, Notepad)
 $EDITOR = if (Test-CommandExists nvim) { 'nvim' }
-          elseif (Test-CommandExists pvim) { 'pvim' }
-          elseif (Test-CommandExists vim) { 'vim' }
-          elseif (Test-CommandExists vi) { 'vi' }
-          elseif (Test-CommandExists code) { 'code' }
-          elseif (Test-CommandExists notepad++) { 'notepad++' }
-          elseif (Test-CommandExists sublime_text) { 'sublime_text' }
-          else { 'notepad' }
-Set-Alias -Name vim -Value $EDITOR
+elseif (Test-CommandExists pvim) { 'pvim' }
+elseif (Test-CommandExists vim) { 'vim' }
+elseif (Test-CommandExists vi) { 'vi' }
+elseif (Test-CommandExists code) { 'code' }
+elseif (Test-CommandExists notepad++) { 'notepad++' }
+elseif (Test-CommandExists sublime_text) { 'sublime_text' }
+else { 'notepad' }
+# An alias named vim pointing to vim would shadow the executable and loop.
+if ($EDITOR -ne 'vim') { Set-Alias -Name vim -Value $EDITOR }
 
 function Edit-Profile {
     vim $PROFILE.CurrentUserAllHosts
 }
 
 # Touch Function for File Creation
-function touch($file) { "" | Out-File $file -Encoding ASCII }
+function touch($file) {
+    if (Test-Path $file) { (Get-Item $file).LastWriteTime = Get-Date } else { $null = New-Item -ItemType File -Path $file }
+}
 
 # Find Files Function
 function ff($name) {
@@ -119,19 +116,22 @@ function ff($name) {
 }
 
 # Network Utilities (Public IP Address)
-function Get-PubIP { (Invoke-WebRequest http://ifconfig.me/ip).Content }
+function Get-PubIP { (Invoke-WebRequest https://ifconfig.me/ip).Content }
 
 # Open WinUtil (Open Source Windows Utilities)
 function winutil {
-	iwr -useb https://christitus.com/win | iex
+    irm https://christitus.com/win | iex
 }
 
 # System Utilities
 function admin {
     if ($args.Count -gt 0) {
-        $argList = "& '$args'"
-        Start-Process wt -Verb runAs -ArgumentList "pwsh.exe -NoExit -Command $argList"
-    } else {
+        # Base64-encode the command so quotes, spaces and ';' (a wt separator) survive the wt -> pwsh hand-off.
+        # ponytail: args are re-joined with spaces, so pass a command with quoted args as one string: admin "git commit -m 'msg'"
+        $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($args -join ' '))
+        Start-Process wt -Verb runAs -ArgumentList "pwsh.exe -NoExit -EncodedCommand $encodedCommand"
+    }
+    else {
         Start-Process wt -Verb runAs
     }
 }
@@ -139,16 +139,15 @@ function admin {
 # Set UNIX-like aliases for the admin command, so sudo <command> will run the command with elevated rights.
 Set-Alias -Name su -Value admin
 
-# Reload the profile
+# Reload the profile. Call it dot-sourced (". reload-profile") so the reloaded functions reach the session scope.
 function reload-profile {
-    & $profile
+    . $PROFILE
 }
 
 # Extract a zip file
 function unzip ($file) {
-    Write-Output("Extracting", $file, "to", $pwd)
-    $fullFile = Get-ChildItem -Path $pwd -Filter $file | ForEach-Object { $_.FullName }
-    Expand-Archive -Path $fullFile -DestinationPath $pwd
+    Write-Host "Extracting $file to $PWD"
+    Expand-Archive -Path $file -DestinationPath $PWD
 }
 
 # Search for a regex pattern in files
@@ -192,46 +191,43 @@ function pgrep($name) {
 
 # Display the first n lines of a file
 function head {
-  param($Path, $n = 10)
-  Get-Content $Path -Head $n
+    param($Path, $n = 10)
+    Get-Content $Path -Head $n
 }
 
 # Display the last n lines of a file
 function tail {
-  param($Path, $n = 10, [switch]$f = $false)
-  Get-Content $Path -Tail $n -Wait:$f
+    param($Path, $n = 10, [switch]$f = $false)
+    Get-Content $Path -Tail $n -Wait:$f
 }
 
 ### File and Directory Management
 # Quick File Creation
 function nf { param($name) New-Item -ItemType "file" -Path . -Name $name }
 
-# Directory Management
+# Directory Management (uses the built-in mkdir function)
 function mkcd { param($dir) mkdir $dir -Force; Set-Location $dir }
-
-# Quick Directory Creation
-function mkdir { New-Item -ItemType Directory -Path $args }
 
 ### Navigation Shortcuts
 function docs { Set-Location -Path $HOME\Documents }
 function dtop { Set-Location -Path $HOME\Desktop }
 
-# Quick Access to Editing the Profile
-function ep { vim $PROFILE }
+# Quick Access to Editing the personal profile (same as Edit-Profile)
+Set-Alias -Name ep -Value Edit-Profile
 
 # Simplified Process Management (Kill Process by Name)
 function k9 { Stop-Process -Name $args[0] }
 
-# Enhanced Listing (la = List All, ll = List All with Hidden)
+# Enhanced Listing (la = List All including hidden, ll = alias of la)
 function la { Get-ChildItem -Path . -Force | Format-Table -AutoSize }
-function ll { Get-ChildItem -Path . -Force -Hidden | Format-Table -AutoSize }
+Set-Alias -Name ll -Value la
 
 # System Management
 function diskspace {
-    Get-WmiObject Win32_LogicalDisk | Select-Object DeviceID, @{n='Size(GB)';e={[math]::Round($_.Size/1GB,2)}}, @{n='FreeSpace(GB)';e={[math]::Round($_.FreeSpace/1GB,2)}}
+    Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, @{n = 'Size(GB)'; e = { [math]::Round($_.Size / 1GB, 2) } }, @{n = 'FreeSpace(GB)'; e = { [math]::Round($_.FreeSpace / 1GB, 2) } }
 }
 function ram {
-    Get-WmiObject Win32_OperatingSystem | Select-Object @{n='TotalMemory(GB)';e={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}, @{n='FreeMemory(GB)';e={[math]::Round($_.FreePhysicalMemory/1MB,2)}}
+    Get-CimInstance Win32_OperatingSystem | Select-Object @{n = 'TotalMemory(GB)'; e = { [math]::Round($_.TotalVisibleMemorySize / 1MB, 2) } }, @{n = 'FreeMemory(GB)'; e = { [math]::Round($_.FreePhysicalMemory / 1MB, 2) } }
 }
 
 # npm Utilities
@@ -245,7 +241,7 @@ function npm-clean {
 # File Operations
 function backup {
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$source,
         [string]$dest = "$(Get-Date -Format 'yyyy-MM-dd')_backup"
     )
@@ -253,7 +249,7 @@ function backup {
 }
 function compress {
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$path
     )
     Compress-Archive -Path $path -DestinationPath "$path.zip"
@@ -262,10 +258,11 @@ function compress {
 ### Git Shortcuts
 function gs { git status }
 function ga { git add . }
-function gc { param($m) git commit -m "$m" }
-function gp { git push }
+# gc and gp are built-in read-only aliases (Get-Content / Get-ItemProperty) that would shadow functions with those names.
+function gcmsg { param($m) git commit -m "$m" }
+function gpush { git push }
 function g { __zoxide_z github }
-function gcl { git clone "$args" }
+function gcl { git clone @args }
 function gcom {
     git add .
     git commit -m "$args"
@@ -285,8 +282,8 @@ function sysinfo { Get-ComputerInfo }
 
 # Networking Utilities (Clears the DNS cache and prints a confirmation message.)
 function flushdns {
-	Clear-DnsClientCache
-	Write-Host "DNS has been flushed"
+    Clear-DnsClientCache
+    Write-Host "DNS has been flushed"
 }
 
 ### Clipboard Utilities
@@ -297,34 +294,34 @@ function pst { Get-Clipboard }
 function .. { Set-Location .. }
 function ... { Set-Location ..\.. }
 function .... { Set-Location ..\..\.. }
-function Open-Home {Set-Location -Path ~}
+function Open-Home { Set-Location -Path ~ }
 Set-Alias -Name home -Value Open-Home
-function Open-Here {Invoke-Expression "explorer ."}
+function Open-Here { explorer.exe . }
 Set-Alias -Name here -Value Open-Here
-function Open-RecycleBin {Invoke-Expression "explorer.exe shell:RecycleBinFolder"}
+function Open-RecycleBin { explorer.exe shell:RecycleBinFolder }
 Set-Alias -Name trash -Value Open-RecycleBin
-function Copy-Path-To-Clipboard {(pwd).Path | Set-Clipboard}
+function Copy-Path-To-Clipboard { (pwd).Path | Set-Clipboard }
 Set-Alias -Name cpath -Value Copy-Path-To-Clipboard
-function Open-Project {Set-Location -Path "~/Documents/Project"}
+function Open-Project { Set-Location -Path "~/Documents/Project" }
 Set-Alias -Name rr -Value Open-Project
-function Open-Download {Set-Location -Path "~/Downloads"}
+function Open-Download { Set-Location -Path "~/Downloads" }
 Set-Alias -Name dd -Value Open-Download
-function Open-Desktop {Set-Location -Path "~/Desktop"}
+function Open-Desktop { Set-Location -Path "~/Desktop" }
 Set-Alias -Name dt -Value Open-Desktop
 
 # Enhanced PowerShell Experience
 Set-PSReadLineOption -Colors @{
-    Command = 'Yellow'
+    Command   = 'Yellow'
     Parameter = 'Green'
-    String = 'DarkCyan'
+    String    = 'DarkCyan'
 }
 
 $PSROptions = @{
     ContinuationPrompt = '  '
     Colors             = @{
-    Parameter          = $PSStyle.Foreground.Magenta
-    Selection          = $PSStyle.Background.Black
-    InLinePrediction   = $PSStyle.Foreground.BrightYellow + $PSStyle.Background.BrightBlack
+        Parameter        = $PSStyle.Foreground.Magenta
+        Selection        = $PSStyle.Background.Black
+        InLinePrediction = $PSStyle.Foreground.BrightYellow + $PSStyle.Background.BrightBlack
     }
 }
 Set-PSReadLineOption @PSROptions
@@ -335,152 +332,146 @@ Set-PSReadLineKeyHandler -Chord 'Enter' -Function ValidateAndAcceptLine
 $scriptblock = {
     param($wordToComplete, $commandAst, $cursorPosition)
     dotnet complete --position $cursorPosition $commandAst.ToString() |
-        ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
-        }
+    ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+    }
 }
 Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock $scriptblock
 
-# Get theme from profile.ps1 or use a default theme
+# Apply the oh-my-posh theme: a theme saved by Set-PoshTheme wins; otherwise keep a theme that profile.ps1
+# (which runs before this profile) already initialized; otherwise use the default cobalt2 theme.
 function Get-Theme {
-    # Check if the profile file exists
-    if (Test-Path -Path $PROFILE.CurrentUserAllHosts -PathType Leaf) {
-        # Look for the oh-my-posh theme initialization line
-        $existingTheme = Get-Content -Path $PROFILE.CurrentUserAllHosts | Select-String "oh-my-posh init pwsh --config"
-        
-        # If the theme configuration exists, apply it
-        if ($existingTheme) {
-            Invoke-Expression ($existingTheme -replace "`n|`r", "")
-            return
+    param([switch]$Force)
+
+    if (-not (Get-Command oh-my-posh -ErrorAction SilentlyContinue)) {
+        function global:prompt {
+            if ($isAdmin) { "[" + (Get-Location) + "] # " } else { "[" + (Get-Location) + "] $ " }
         }
+        return
     }
 
-    # If no theme initialization is found, apply the default theme
-    Write-Host "No existing theme found. Applying default theme..."
-    oh-my-posh init pwsh --config https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/cobalt2.omp.json | Invoke-Expression
+    $theme = Join-Path (Split-Path $PROFILE) 'theme.omp.json'
+    if (-not (Test-Path $theme)) {
+        if ((Get-Module -Name oh-my-posh-core) -and -not $Force) { return }
+
+        # Prefer the locally installed theme; fetching the remote URL adds ~0.3-0.9 s to every start.
+        $theme = if ($env:POSH_THEMES_PATH) { Join-Path $env:POSH_THEMES_PATH 'cobalt2.omp.json' }
+        if (-not $theme -or -not (Test-Path $theme)) {
+            $theme = 'https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/cobalt2.omp.json'
+        }
+    }
+    oh-my-posh init pwsh --config $theme | Invoke-Expression
 }
 Get-Theme
 
-## Final Line to set prompt
-if (Get-Command zoxide -ErrorAction SilentlyContinue) {
-    Invoke-Expression (& { (zoxide init --cmd cd powershell | Out-String) })
-} else {
-    Write-Host "zoxide command not found. Attempting to install via winget..."
-    try {
-        winget install -e --id ajeetdsouza.zoxide
-        Write-Host "zoxide installed successfully. Initializing..."
-        Invoke-Expression (& { (zoxide init powershell | Out-String) })
-    } catch {
-        Write-Error "Failed to install zoxide. Error: $_"
+# Switch the oh-my-posh theme for this and future sessions; run without a name to go back to the default theme.
+# The theme is saved next to $PROFILE as theme.omp.json, which Update-Profile never touches.
+function Set-PoshTheme {
+    param([ValidatePattern('^[\w-]+$')][string]$Name)
+
+    $customTheme = Join-Path (Split-Path $PROFILE) 'theme.omp.json'
+    if (-not $Name) {
+        Remove-Item $customTheme -ErrorAction SilentlyContinue
+        Get-Theme -Force
+        Write-Host "Theme reset to default." -ForegroundColor Green
+        return
     }
+
+    $tempTheme = Join-Path $env:TEMP "$Name.omp.json"
+    try {
+        Invoke-RestMethod "https://raw.githubusercontent.com/willychen0146/powershell-profile/main/themes/$Name.omp.json" -OutFile $tempTheme -TimeoutSec 5
+        $null = Get-Content $tempTheme -Raw | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        # Not in this repository (or offline): fall back to the themes shipped with oh-my-posh.
+        Remove-Item $tempTheme -ErrorAction SilentlyContinue
+        $localTheme = if ($env:POSH_THEMES_PATH) { Join-Path $env:POSH_THEMES_PATH "$Name.omp.json" }
+        if (-not $localTheme -or -not (Test-Path $localTheme)) {
+            Write-Error "Theme '$Name' was not found in the repository themes folder or in `$env:POSH_THEMES_PATH."
+            return
+        }
+        Copy-Item -Path $localTheme -Destination $tempTheme
+    }
+    Move-Item -Path $tempTheme -Destination $customTheme -Force
+    Get-Theme -Force
+    Write-Host "Theme set to $Name." -ForegroundColor Green
 }
 
-Set-Alias -Name z -Value __zoxide_z -Option AllScope -Scope Global -Force
-Set-Alias -Name zi -Value __zoxide_zi -Option AllScope -Scope Global -Force
+## Final Line to set prompt (zoxide is installed by setup.ps1)
+if (Get-Command zoxide -ErrorAction SilentlyContinue) {
+    Invoke-Expression (& { (zoxide init --cmd cd powershell | Out-String) })
+    Set-Alias -Name z -Value __zoxide_z -Option AllScope -Scope Global -Force
+    Set-Alias -Name zi -Value __zoxide_zi -Option AllScope -Scope Global -Force
+}
 
 # Help Function
 function Show-Help {
+    # No colors when the user opted out (NO_COLOR or $PSStyle.OutputRendering = 'PlainText').
+    $h, $c, $r = if ($PSStyle.OutputRendering -eq 'PlainText') { '', '', '' } else { ($PSStyle.Bold + $PSStyle.Foreground.Cyan), $PSStyle.Foreground.Yellow, $PSStyle.Reset }
     @"
-PowerShell Profile Help
-=======================
+${h}PowerShell Profile Help${r}
 
-Update-Profile - Checks for profile updates from a remote repository and updates if necessary.
+${h}Profile${r}
+  ${c}Show-Help${r}                 Show this help
+  ${c}Edit-Profile, ep${r}          Edit personal profile.ps1 (kept across updates)
+  ${c}. reload-profile${r}          Reload the profile into the current session
+  ${c}Update-Profile${r}            Update this profile from the repository
+  ${c}Update-PowerShell${r}         Upgrade PowerShell with winget when newer
+  ${c}Set-PoshTheme [name]${r}      Switch oh-my-posh theme; no name = default
 
-Update-PowerShell - Checks for the latest PowerShell release and updates if a new version is available.
+${h}Git${r}
+  ${c}gs${r}                        git status
+  ${c}ga${r}                        git add .
+  ${c}gcmsg <message>${r}           git commit -m <message>
+  ${c}gcom <message>${r}            git add . + commit
+  ${c}lazyg <message>${r}           git add . + commit + push
+  ${c}gpush${r}                     git push
+  ${c}gpl${r}                       git pull
+  ${c}gcl <url> [dir]${r}           git clone
+  ${c}glog${r}                      git log --oneline --graph --decorate
+  ${c}gbr${r}                       git branch
+  ${c}gch <branch>${r}              git checkout <branch>
+  ${c}g${r}                         Jump to the github directory (zoxide)
 
-Edit-Profile - Opens the current user's profile for editing using the configured editor.
+${h}Navigation${r}
+  ${c}z <dir>, cd <dir>${r}         Jump to a directory (zoxide)
+  ${c}zi, cdi${r}                   Pick a directory interactively (zoxide)
+  ${c}.. / ... / ....${r}           Go up 1 / 2 / 3 directories
+  ${c}home / docs / dd${r}          Go to ~ / Documents / Downloads
+  ${c}dtop, dt${r}                  Go to Desktop
+  ${c}rr${r}                        Go to ~/Documents/Project
+  ${c}mkcd <dir>${r}                Create a directory and enter it
+  ${c}here${r}                      Open the current folder in Explorer
+  ${c}trash${r}                     Open the Recycle Bin
 
-su - Opens a new elevated PowerShell window.
+${h}Files${r}
+  ${c}touch <file>${r}              Create a file or update its timestamp
+  ${c}nf <name>${r}                 Create a new file in the current directory
+  ${c}ff <name>${r}                 Find files recursively by name
+  ${c}la, ll${r}                    List all files, including hidden
+  ${c}head <path> [n]${r}           Show the first n lines (default 10)
+  ${c}tail <path> [n] [-f]${r}      Show the last n lines (default 10); -f follows
+  ${c}grep <regex> [dir]${r}        Search files or pipeline input for a regex
+  ${c}sed <file> <find> <repl>${r}  Replace text in a file
+  ${c}unzip <file>${r}              Extract a zip into the current directory
+  ${c}compress <path>${r}           Zip a file or folder to <path>.zip
+  ${c}backup <src> [dest]${r}       Copy to dest (default yyyy-MM-dd_backup)
+  ${c}cpath${r}                     Copy the current path to the clipboard
+  ${c}cpy <text> / pst${r}          Copy to / paste from the clipboard
 
-touch <file> - Creates a new empty file.
-
-ff <name> - Finds files recursively with the specified name.
-
-Get-PubIP - Retrieves the public IP address of the machine.
-
-winutil - Runs the WinUtil script from Chris Titus Tech.
-
-reload-profile - Reloads the current user's PowerShell profile.
-
-unzip <file> - Extracts a zip file to the current directory.
-
-grep <regex> [dir] - Searches for a regex pattern in files within the specified directory or from the pipeline input.
-
-df - Displays information about volumes.
-
-sed <file> <find> <replace> - Replaces text in a file.
-
-which <name> - Shows the path of the command.
-
-export <name> <value> - Sets an environment variable.
-
-pkill <name> - Kills processes by name.
-
-pgrep <name> - Lists processes by name.
-
-head <path> [n] - Displays the first n lines of a file (default 10).
-
-tail <path> [n] - Displays the last n lines of a file (default 10).
-
-nf <name> - Creates a new file with the specified name.
-
-mkcd <dir> - Creates and changes to a new directory.
-
-mkdir <dir> - Creates a new directory.
-
-docs - Changes the current directory to the user's Documents folder.
-
-dtop - Changes the current directory to the user's Desktop folder.
-
-ep - Opens the profile for editing.
-
-k9 <name> - Kills a process by name.
-
-la - Lists all files in the current directory with detailed formatting.
-
-ll - Lists all files, including hidden, in the current directory with detailed formatting.
-
-diskspace - Show disk space usage.
-
-ram - Show RAM usage.
-
-npm-clean - Clean and reinstall npm packages.
-
-backup <source> [dest] - Create backup of files/folders.
-
-compress <path> - Compress folder/file to zip.
-
-gs - Shortcut for 'git status'.
-
-ga - Shortcut for 'git add .'.
-
-gc <message> - Shortcut for 'git commit -m'.
-
-gp - Shortcut for 'git push'.
-
-g - Changes to the GitHub directory.
-
-gcom <message> - Adds all changes and commits with the specified message.
-
-lazyg <message> - Adds all changes, commits with the specified message, and pushes to the remote repository.
-
-glog - Displays a graph of the commit history.
-
-gbr - Lists all branches.
-
-gch <branch> - Changes to the specified branch.
-
-gpl - Pulls changes from the remote repository.
-
-sysinfo - Displays detailed system information.
-
-flushdns - Clears the DNS cache.
-
-cpy <text> - Copies the specified text to the clipboard.
-
-pst - Retrieves text from the clipboard.
-
-Use 'Show-Help' to display this help message.
+${h}System${r}
+  ${c}admin, su [command]${r}       Elevated terminal; optionally run a command
+  ${c}which <name>${r}              Show the path of a command
+  ${c}export <name> <value>${r}     Set an environment variable
+  ${c}pgrep <name>${r}              List processes by name
+  ${c}pkill <name>, k9 <name>${r}   Kill processes by name
+  ${c}df / diskspace${r}            Show volumes / disk usage
+  ${c}ram${r}                       Show memory usage
+  ${c}sysinfo${r}                   Show detailed system information
+  ${c}flushdns${r}                  Clear the DNS cache
+  ${c}Get-PubIP${r}                 Show the public IP address
+  ${c}npm-clean${r}                 Remove node_modules + lock file, reinstall
+  ${c}winutil${r}                   Run the Chris Titus Tech WinUtil script
 "@
 }
 Write-Host "Use 'Show-Help' to display help"

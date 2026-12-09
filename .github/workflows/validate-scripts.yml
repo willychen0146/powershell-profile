@@ -2,9 +2,9 @@ name: Validate Winget Apps Backup Scripts
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -12,63 +12,63 @@ on:
 jobs:
   test:
     runs-on: windows-latest
-    
+
     steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-    
-    - name: Install winget
-      uses: Cyberboss/install-winget@v1
-      with:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    - name: Verify winget installation
-      run: |
-        winget --version
+      - name: Install winget
+        uses: Cyberboss/install-winget@v1
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Update winget source
-      run: |
-        winget source update --accept-source-agreements
+      - name: Verify winget installation
+        run: |
+          winget --version
 
-    - name: Pre-install some apps
-      run: |
-        winget install Microsoft.PowerShell --silent --accept-source-agreements --accept-package-agreements
-        winget install Microsoft.VisualStudioCode --silent --accept-source-agreements --accept-package-agreements
-        winget install Mozilla.Firefox --silent --accept-source-agreements --accept-package-agreements
-      continue-on-error: true
+      - name: Update winget source
+        run: |
+          winget source update
 
-    - name: Run ExportInstalledApps.ps1
-      run: |
-        powershell -ExecutionPolicy Bypass -File ./data/ExportInstalledApps.ps1
-      
-    - name: Check if InstalledWingetApps.json was created
-      run: |
-        if (Test-Path ./data/InstalledWingetApps.json) {
-          Write-Host "InstalledWingetApps.json was successfully created."
-          Get-Content ./data/InstalledWingetApps.json
-        } else {
-          Write-Host "Error: InstalledWingetApps.json was not created."
-          exit 1
-        }
-      
-    - name: Run InstallAppsFromJson.ps1
-      run: |
-        powershell -ExecutionPolicy Bypass -File ./data/InstallAppsFromJson.ps1
-      
-    - name: Verify installed apps
-      run: |
-        $appsToInstall = Get-Content -Path "./data/InstalledWingetApps.json" | ConvertFrom-Json
-        foreach ($app in $appsToInstall) {
-          $installedApp = winget list --id $app.Id
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "Error: $($app.Name) (ID: $($app.Id)) was not installed."
-            exit 1
+      - name: Pre-install some apps
+        run: |
+          winget install Microsoft.PowerShell --silent --accept-source-agreements --accept-package-agreements
+          winget install Microsoft.VisualStudioCode --silent --accept-source-agreements --accept-package-agreements
+          winget install Mozilla.Firefox --silent --accept-source-agreements --accept-package-agreements
+        continue-on-error: true
+
+      - name: Run ExportInstalledApps.ps1
+        run: |
+          powershell -ExecutionPolicy Bypass -File ./data/ExportInstalledApps.ps1
+
+      - name: Check if InstalledWingetApps.json was created
+        run: |
+          if (Test-Path ./data/InstalledWingetApps.json) {
+            Write-Host "InstalledWingetApps.json was successfully created."
+            Get-Content ./data/InstalledWingetApps.json
           } else {
-            Write-Host "$($app.Name) (ID: $($app.Id)) is installed."
+            Write-Host "Error: InstalledWingetApps.json was not created."
+            exit 1
           }
-        }
-        Write-Host "All apps were successfully installed or updated."
 
-    - name: Display final winget list
-      run: |
-        winget list --accept-source-agreements
+      - name: Run InstallAppsFromJson.ps1
+        run: |
+          powershell -ExecutionPolicy Bypass -File ./data/InstallAppsFromJson.ps1
+
+      - name: Verify installed apps
+        run: |
+          $appsToInstall = Get-Content -Path "./data/InstalledWingetApps.json" | ConvertFrom-Json
+          foreach ($app in $appsToInstall) {
+            $installedApp = winget list --id $app.Id
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Error: $($app.Name) (ID: $($app.Id)) was not installed."
+              exit 1
+            } else {
+              Write-Host "$($app.Name) (ID: $($app.Id)) is installed."
+            }
+          }
+          Write-Host "All apps were successfully installed or updated."
+
+      - name: Display final winget list
+        run: |
+          winget list --accept-source-agreements

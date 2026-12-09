@@ -1,4 +1,6 @@
 *.zip
 *.ttf
 *.json
-oldprofile.ps1
+!themes/*.omp.json
+oldprofile*.ps1
+*.ps1.*.bak

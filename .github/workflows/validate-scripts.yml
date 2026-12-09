@@ -5,8 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
 jobs:
@@ -17,29 +15,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install winget
-        uses: Cyberboss/install-winget@v1
-        with:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Optional: remove this step if the pre-installed winget version is sufficient
+      - name: Upgrade winget (optional)
+        run: winget upgrade winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+        continue-on-error: true
 
       - name: Verify winget installation
-        run: |
-          winget --version
+        run: winget --version
 
       - name: Update winget source
-        run: |
-          winget source update
+        run: winget source update
 
       - name: Pre-install some apps
         run: |
-          winget install Microsoft.PowerShell --silent --accept-source-agreements --accept-package-agreements
-          winget install Microsoft.VisualStudioCode --silent --accept-source-agreements --accept-package-agreements
-          winget install Mozilla.Firefox --silent --accept-source-agreements --accept-package-agreements
+          winget install Microsoft.PowerShell --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
+          winget install Microsoft.VisualStudioCode --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
+          winget install Mozilla.Firefox --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
         continue-on-error: true
 
       - name: Run ExportInstalledApps.ps1
-        run: |
-          powershell -ExecutionPolicy Bypass -File ./data/ExportInstalledApps.ps1
+        run: powershell -ExecutionPolicy Bypass -File ./data/ExportInstalledApps.ps1
 
       - name: Check if InstalledWingetApps.json was created
         run: |
@@ -52,14 +47,13 @@ jobs:
           }
 
       - name: Run InstallAppsFromJson.ps1
-        run: |
-          powershell -ExecutionPolicy Bypass -File ./data/InstallAppsFromJson.ps1
+        run: powershell -ExecutionPolicy Bypass -File ./data/InstallAppsFromJson.ps1
 
       - name: Verify installed apps
         run: |
           $appsToInstall = Get-Content -Path "./data/InstalledWingetApps.json" | ConvertFrom-Json
           foreach ($app in $appsToInstall) {
-            $installedApp = winget list --id $app.Id
+            $installedApp = winget list --id $app.Id --exact --accept-source-agreements
             if ($LASTEXITCODE -ne 0) {
               Write-Host "Error: $($app.Name) (ID: $($app.Id)) was not installed."
               exit 1
@@ -70,5 +64,4 @@ jobs:
           Write-Host "All apps were successfully installed or updated."
 
       - name: Display final winget list
-        run: |
-          winget list --accept-source-agreements
+        run: winget list --accept-source-agreements

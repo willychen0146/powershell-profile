@@ -1,35 +1,45 @@
-# Read the JSON file
 try {
-    $appsToInstall = Get-Content -Path "./data/InstalledWingetApps.json" | ConvertFrom-Json
-} catch {
-    Write-Host "Error reading JSON file: $_"
+    $appsToInstall = Get-Content -Path "./data/InstalledWingetApps.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+catch {
+    Write-Error "Error reading JSON file: $_"
     exit 1
 }
 
-# Iterate through each application
+$commonArgs = @(
+    "--exact"
+    "--silent"
+    "--disable-interactivity"
+    "--accept-package-agreements"
+    "--accept-source-agreements"
+)
+
 foreach ($app in $appsToInstall) {
-    # Check if the app is already installed
-    $installedApp = winget list | Where-Object { $_ -match $app.Id }
+    winget list --id $app.Id --exact --accept-source-agreements --disable-interactivity | Out-Null
 
-    if ($installedApp) {
-        Write-Host "Application '$($app.Name)' is already installed."
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Application '$($app.Name)' is already installed. Checking for updates..."
+        winget upgrade --id $app.Id @commonArgs
 
-        # Check for updates
-        $updateAvailable = winget upgrade | Where-Object { $_ -match $app.Id }
-        if ($updateAvailable) {
-            Write-Host "Updating '$($app.Name)'..."
-            winget upgrade --id $app.Id --silent
-        } else {
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Updated '$($app.Name)'."
+        }
+        elseif ($LASTEXITCODE -eq -1978335189) {
+            # 0x8A15002B: No available upgrade found
             Write-Host "'$($app.Name)' is up-to-date."
         }
-    } else {
-        # Attempt to install the application
+        else {
+            Write-Warning "Upgrade skipped or failed for '$($app.Name)' (exit code: $LASTEXITCODE)."
+        }
+    }
+    else {
         Write-Host "Installing '$($app.Name)'..."
-        try {
-            winget install --id $app.Id --silent
-        } catch {
-            Write-Host "Source not found or failed to install '$($app.Name)'. Skipping..."
+        winget install --id $app.Id @commonArgs
+
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Failed to install '$($app.Name)' (exit code: $LASTEXITCODE). Skipping..."
         }
     }
 }
 
+exit 0

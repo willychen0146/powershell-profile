@@ -1,43 +1,36 @@
-# Get installed applications using winget and filter only those with source 'winget'
-$installedApps = winget list | Select-Object -Skip 1 | ForEach-Object {
-    $app = $_ -split '\s{2,}'
-    
-    # Ensure the app has all required fields and the source is 'winget'
-    if ($app.Count -ge 4 -and $app[3] -eq 'winget') {
+$outputPath = "./data/InstalledWingetApps.json"
+$tempExport = Join-Path $env:TEMP "winget-export.json"
+
+# Export installed winget packages as structured JSON (no column-width parsing or truncation)
+winget export -o $tempExport --source winget --include-versions --accept-source-agreements --disable-interactivity
+
+if (-not (Test-Path $tempExport)) {
+    Write-Error "winget export failed to create $tempExport"
+    exit 1
+}
+
+$exportData = Get-Content -Path $tempExport -Raw -Encoding UTF8 | ConvertFrom-Json
+Remove-Item -Path $tempExport -Force
+
+$apps = foreach ($source in $exportData.Sources) {
+    foreach ($pkg in $source.Packages) {
         [PSCustomObject]@{
-            Name    = $app[0]
-            Id      = $app[1]
-            Version = $app[2]
-            Source  = $app[3]
+            Name    = $pkg.PackageIdentifier
+            Id      = $pkg.PackageIdentifier
+            Version = $pkg.Version
+            Source  = $source.SourceDetails.Name
         }
     }
 }
 
-# Filter out empty or irrelevant entries
-$filteredApps = $installedApps | Where-Object { $_.Id -and $_.Name -and $_.Version -and $_.Source -eq 'winget' }
+# Deduplicate by Id
+$uniqueApps = @($apps | Sort-Object -Property Id -Unique)
 
-# TODO: Filter out the duplicated apps
+$outDir = Split-Path -Path $outputPath -Parent
+if ($outDir -and -not (Test-Path $outDir)) {
+    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+}
 
-# Export to JSON file
-$filteredApps | ConvertTo-Json | Out-File -FilePath "./data/InstalledWingetApps.json" -Encoding utf8
-
-# # Get installed applications using winget, filtering only those from winget source
-# $installedApps = winget list --source winget | Select-Object -Skip 2 | ForEach-Object {
-#     $app = $_ -split '\s{2,}'
-    
-#     # Ensure the app has all required fields
-#     if ($app.Count -ge 4) {
-#         [PSCustomObject]@{
-#             Name    = $app[0]
-#             Id      = $app[1]
-#             Version = $app[2]
-#             Source  = $app[3]
-#         }
-#     }
-# }
-
-# # Filter out empty or irrelevant entries
-# $filteredApps = $installedApps | Where-Object { $_.Id -and $_.Name -and $_.Version }
-
-# # Export to JSON file
-# $filteredApps | ConvertTo-Json | Out-File -FilePath "./data/InstalledWingetApps.json" -Encoding utf8
+# -InputObject prevents PowerShell 5.1 from unwrapping a 1-item array into a bare object
+ConvertTo-Json -InputObject @($uniqueApps) -Depth 3 | Out-File -FilePath $outputPath -Encoding utf8
+Write-Host "Exported $($uniqueApps.Count) unique winget apps to $outputPath"

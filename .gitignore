@@ -2,5 +2,6 @@
 *.ttf
 *.json
 !themes/*.omp.json
+!toolkit/profiles/*.json
 oldprofile*.ps1
 *.ps1.*.bak

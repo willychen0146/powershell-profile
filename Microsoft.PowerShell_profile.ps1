@@ -49,20 +49,24 @@ function Update-Profile {
 }
 Update-Profile
 
-# Check for PowerShell Updates from the GitHub repository
+# Upgrade PowerShell with winget. Runs on demand only: PowerShell's own update notification
+# (about_Update_Notifications) already reports new releases at startup without blocking it.
 function Update-PowerShell {
     try {
         Write-Host "Checking for PowerShell updates..." -ForegroundColor Cyan
         $gitHubApiUrl = "https://api.github.com/repos/PowerShell/PowerShell/releases/latest"
         $latestVersion = (Invoke-RestMethod -Uri $gitHubApiUrl -TimeoutSec 5).tag_name.TrimStart('v')
         if ([semver]$PSVersionTable.PSVersion -lt [semver]$latestVersion) {
+            # Running pwsh processes keep the version they loaded; only shells started afterwards get the new one.
+            $otherShells = @(Get-Process -Name pwsh -ErrorAction SilentlyContinue | Where-Object Id -ne $PID).Count
+            if ($otherShells) { Write-Warning "$otherShells other pwsh process(es) are running; restart them after the upgrade." }
             Write-Host "Updating PowerShell..." -ForegroundColor Yellow
             winget upgrade --id Microsoft.PowerShell -e --accept-source-agreements --accept-package-agreements
             if ($LASTEXITCODE -eq 0) {
                 Write-Host "PowerShell has been updated. Please restart your shell to reflect changes" -ForegroundColor Magenta
             }
             else {
-                Write-Warning "winget upgrade failed with exit code $LASTEXITCODE."
+                Write-Warning "winget upgrade exited with code $LASTEXITCODE (winget can lag the GitHub release by a few days)."
             }
         }
         else {
@@ -73,7 +77,23 @@ function Update-PowerShell {
         Write-Warning "Failed to update PowerShell. Error: $_"
     }
 }
-Update-PowerShell
+
+# winget installs PowerShell 7.7+ as a Store (MSIX) package. VS Code cannot stat its pwsh.exe alias and falls back to
+# Windows PowerShell, so keep a junction at %LOCALAPPDATA%\PowerShell7 pointing at the current install for VS Code.
+if ($PSHOME -like '*\WindowsApps\Microsoft.PowerShell_*') {
+    $pwshLink = Join-Path $env:LOCALAPPDATA 'PowerShell7'
+    $pwshLinkItem = Get-Item $pwshLink -Force -ErrorAction SilentlyContinue
+    # Only a missing or stale junction is (re)created; a real folder, file or symlink at this path is left alone.
+    if (-not $pwshLinkItem -or ($pwshLinkItem.LinkType -eq 'Junction' -and $pwshLinkItem.Target -ne $PSHOME)) {
+        try {
+            # -Force replaces an existing junction (PowerShell 7.4+) without touching its old target.
+            $null = New-Item -ItemType Junction -Path $pwshLink -Target $PSHOME -Force -ErrorAction Stop
+        }
+        catch {
+            Write-Warning "Unable to update the $pwshLink junction. Error: $_"
+        }
+    }
+}
 
 # Admin Check and Window Title (Admin Suffix)
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -121,6 +141,11 @@ function Get-PubIP { (Invoke-WebRequest https://ifconfig.me/ip).Content }
 # Open WinUtil (Open Source Windows Utilities)
 function winutil {
     irm https://christitus.com/win | iex
+}
+
+# Open AppSync (back up, restore and roll back winget apps) from this repository; arguments pass through, e.g. appsync -Command Diff -Path .\apps.json
+function appsync {
+    & ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/willychen0146/powershell-profile/main/toolkit/AppSync.ps1))) @args
 }
 
 # System Utilities
@@ -472,6 +497,7 @@ ${h}System${r}
   ${c}Get-PubIP${r}                 Show the public IP address
   ${c}npm-clean${r}                 Remove node_modules + lock file, reinstall
   ${c}winutil${r}                   Run the Chris Titus Tech WinUtil script
+  ${c}appsync${r}                   Back up / restore winget apps (AppSync)
 "@
 }
 Write-Host "Use 'Show-Help' to display help"
